@@ -6,15 +6,19 @@ image, the cover frame can look perfect while the middle quietly drifts:
 hair colour shifts, skin tone warms up, extra ears appear. Checking only
 the first frame misses all of that.
 
-This tool pulls three frames (start, middle, near the end) and stitches
-them side by side into one contact sheet, optionally with your reference
-image as the first tile, so drift is visible at a glance.
+This tool pulls frames evenly across the clip (three by default: start,
+middle, near the end) and stitches them side by side into one contact
+sheet, optionally with your reference image as the first tile, so drift
+is visible at a glance. Longer clips deserve more checkpoints: for a
+30-second video, ``--frames 4`` samples roughly 0s / 10s / 20s / end,
+which catches mid-clip drift a single middle frame can step over.
 
 Requires: ffmpeg and ffprobe on PATH. No other dependencies.
 
 Examples:
     python3 anchor_frame_check.py clip.mp4
     python3 anchor_frame_check.py clip.mp4 --reference ref.jpg --out check/
+    python3 anchor_frame_check.py clip30s.mp4 --frames 4 --reference ref.jpg
     python3 anchor_frame_check.py a.mp4 b.mp4 c.mp4 --reference ref.jpg
 """
 
@@ -68,17 +72,27 @@ def make_contact_sheet(tiles: list[Path], dest: Path, tile_height: int = 640) ->
     )
 
 
-def check_video(video: Path, out_dir: Path, reference: Path | None) -> Path:
+def frame_stamps(duration: float, count: int) -> list[tuple[str, float]]:
+    """Evenly spaced sample points from the start to just before the end.
+
+    The last frame itself is sometimes a fade or a partial frame, so the
+    final stamp steps back a touch. The classic three-frame check keeps
+    its first/middle/late names; other counts are numbered with their
+    timestamp so the sheet stays readable.
+    """
+    end = max(0.0, duration - 0.15)
+    if count == 3:
+        return [("first", 0.0), ("middle", duration / 2), ("late", end)]
+    return [
+        (f"frame{i}-{end * i / (count - 1):.1f}s".replace(".", "_"), end * i / (count - 1))
+        for i in range(count)
+    ]
+
+
+def check_video(video: Path, out_dir: Path, reference: Path | None, count: int = 3) -> Path:
     duration = probe_duration(video)
-    # Start, middle, and just before the end (the last frame itself is
-    # sometimes a fade or a partial frame, so step back a touch).
-    stamps = {
-        "first": 0.0,
-        "middle": duration / 2,
-        "late": max(0.0, duration - 0.15),
-    }
     frames: list[Path] = []
-    for name, at in stamps.items():
+    for name, at in frame_stamps(duration, count):
         dest = out_dir / f"{video.stem}-{name}.jpg"
         extract_frame(video, at, dest)
         frames.append(dest)
@@ -94,7 +108,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("videos", nargs="+", type=Path, help="video file(s) to check")
     parser.add_argument("--reference", type=Path, help="anchor/reference image, shown as first tile")
     parser.add_argument("--out", type=Path, default=Path("anchor-check"), help="output directory")
+    parser.add_argument(
+        "--frames", type=int, default=3,
+        help="frames to sample evenly across each clip (default 3; try 4 for 30s clips)",
+    )
     args = parser.parse_args(argv)
+    if args.frames < 2:
+        parser.error("--frames must be at least 2")
 
     for video in args.videos:
         if not video.is_file():
@@ -106,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args.out.mkdir(parents=True, exist_ok=True)
     for video in args.videos:
-        sheet = check_video(video, args.out, args.reference)
+        sheet = check_video(video, args.out, args.reference, args.frames)
         print(sheet)
     return 0
 
